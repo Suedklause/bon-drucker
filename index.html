@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bon-Drucker</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Drucker">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#c2185b">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff1f5,#1c1016);--card:light-dark(#fff,#2a1820);--ink:light-dark(#2b1720,#fbe9ef);--soft:light-dark(#8a6a76,#c9a5b2);--acc:#c2185b}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif;
+ padding:calc(env(safe-area-inset-top) + 18px) 18px calc(env(safe-area-inset-bottom) + 18px);display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:30px;display:flex;align-items:center;gap:10px}
+h1 svg{width:34px;height:34px}
+.sub{margin:-8px 0 0;color:var(--soft)}
+textarea{width:100%;min-height:40dvh;font:inherit;font-size:19px;padding:16px;border:2px solid transparent;border-radius:20px;background:var(--card);color:inherit;resize:none;outline:none}
+textarea:focus{border-color:var(--acc)}
+.zaehler{text-align:right;color:var(--soft);font-size:14px;margin-top:-8px}
+.knoepfe{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{font:inherit;font-weight:700;border:0;border-radius:18px;padding:16px 10px;min-height:58px;cursor:pointer}
+#jetzt{background:var(--acc);color:#fff}
+#morgen{background:var(--card);color:var(--acc);border:2px solid var(--acc)}
+button:disabled{opacity:.5}
+#status{min-height:1.5em;text-align:center;font-weight:700}
+#status.ok{color:#2e8b57}#status.fehler{color:#d32f2f}
+.vorlagen{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}.vorlagen::-webkit-scrollbar{display:none}
+.vorlagen button{flex:none;min-height:40px;padding:8px 14px;font-weight:600;background:var(--card);color:var(--ink);border-radius:999px;font-size:15px}
+#setup{display:none;background:var(--card);border-radius:20px;padding:18px}
+</style>
+</head>
+<body>
+<h1><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#c2185b" d="M16 28S3 20 3 11a6.5 6.5 0 0 1 13-2 6.5 6.5 0 0 1 13 2c0 9-13 17-13 17z"/></svg><span id="titel">Bon-Drucker</span></h1>
+<p class="sub">Wird auf dem Bondrucker zu Hause gedruckt.</p>
+<div id="setup">Diese App ist noch nicht verbunden. Bitte öffne den Einrichtungs-Link vom Drucker (QR-Code) und lege die Seite danach zum Home-Bildschirm.</div>
+<div class="vorlagen" id="vorlagen"></div>
+<textarea id="text" maxlength="600" placeholder="Schreib etwas Liebes …"></textarea>
+<div class="zaehler" id="zaehler">0 / 600</div>
+<div class="knoepfe">
+  <button id="jetzt">Jetzt drucken</button>
+  <button id="morgen">Morgen früh</button>
+</div>
+<div id="status" role="status"></div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const p=new URLSearchParams(location.hash.slice(1));
+const NAME=p.get('n')||'';   // Spitzname, nur im privaten Link
+const VORLAGEN=[`Gute Nacht${NAME?', '+NAME:''}! Schlaf schön. `,"Ich denk an dich! ","Ich bin stolz auf dich. ","Hab einen schönen Tag! ","Freu mich auf heute Abend! "].concat((p.get('v')||'').split('|').filter(Boolean).map(v=>v+' '));
+if(NAME){document.getElementById('titel').textContent='Für '+NAME;document.title='Für '+NAME;$('text').placeholder='Schreib '+NAME+' etwas Liebes …'}
+$('vorlagen').innerHTML=VORLAGEN.map((v,i)=>`<button data-i="${i}"></button>`).join('');
+[...$('vorlagen').children].forEach((b,i)=>b.textContent=VORLAGEN[i].trim());
+$('vorlagen').addEventListener('click',e=>{const i=e.target.dataset.i;if(i===undefined)return;$('text').value+=VORLAGEN[i];zaehlen();$('text').focus()});
+
+// Einstellungen kommen aus dem Link (#k=...&t=...). Der Teil nach # wird nie an einen Server geschickt.
+let cfg={k:p.get('k'),t:p.get('t')};
+try{if(cfg.k&&cfg.t)localStorage.setItem('cfg',JSON.stringify(cfg));else cfg=JSON.parse(localStorage.getItem('cfg')||'{}')}catch(e){}
+const bereit=!!(cfg.k&&cfg.t);
+if(!bereit){$('setup').style.display='block';$('jetzt').disabled=$('morgen').disabled=true}
+
+try{$('text').value=localStorage.getItem('entwurf')||''}catch(e){}
+function zaehlen(){$('zaehler').textContent=$('text').value.length+' / 600';try{localStorage.setItem('entwurf',$('text').value)}catch(e){}}
+$('text').addEventListener('input',zaehlen);zaehlen();
+
+const b64=u=>btoa(String.fromCharCode(...u));
+const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function verschluesseln(obj){
+  const key=await crypto.subtle.importKey('raw',unb64(cfg.k),'AES-GCM',false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(obj))));
+  const all=new Uint8Array(iv.length+ct.length);all.set(iv);all.set(ct,12);return b64(all);
+}
+function status(t,c=''){$('status').textContent=t;$('status').className=c}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+async function senden(modus){
+  const text=$('text').value.trim();
+  if(!text){status('Erst etwas schreiben 🙂','fehler');return}
+  $('jetzt').disabled=$('morgen').disabled=true;status('Wird gesendet …');
+  const id=crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
+  const seit=Math.floor(Date.now()/1000)-5;
+  try{
+    const body=await verschluesseln({id,modus,text,zeit:Date.now()});
+    const r=await fetch('https://ntfy.sh/'+cfg.t,{method:'POST',body});
+    if(!r.ok)throw new Error('Server antwortet '+r.status);
+    status('Gesendet. Warte auf den Drucker …');
+    // Der Pi meldet sich auf "<thema>-ok" zurück.
+    for(let i=0;i<10;i++){
+      await sleep(2000);
+      const a=await fetch(`https://ntfy.sh/${cfg.t}-ok/json?poll=1&since=${seit}`);
+      const zeilen=(await a.text()).trim().split('\n').filter(Boolean).map(z=>JSON.parse(z));
+      const m=zeilen.find(z=>z.event==='message'&&(z.message||'').startsWith(id+':'));
+      if(m){const [,erg,...rest]=m.message.split(':');
+        if(erg==='ok'){status(modus==='jetzt'?'Gedruckt ✓':'Für morgen früh vorgemerkt ✓','ok');$('text').value='';zaehlen()}
+        else status('Drucker meldet: '+rest.join(':'),'fehler');
+        return}
+    }
+    status('Gesendet, aber der Drucker hat sich nicht gemeldet. Ist der Pi an?','fehler');
+  }catch(e){status('Hat nicht geklappt: '+e.message,'fehler')}
+  finally{$('jetzt').disabled=$('morgen').disabled=!bereit}
+}
+$('jetzt').addEventListener('click',()=>senden('jetzt'));
+$('morgen').addEventListener('click',()=>senden('morgen'));
+}
+</script>
+</body>
+</html>
