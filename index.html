@@ -11,6 +11,7 @@
 <meta name="theme-color" content="#c2185b">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
+<script src="mqtt.min.js"></script>
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff1f5,#1c1016);--card:light-dark(#fff,#2a1820);--ink:light-dark(#2b1720,#fbe9ef);--soft:light-dark(#8a6a76,#c9a5b2);--acc:#c2185b}
 *{box-sizing:border-box}
@@ -76,31 +77,38 @@ async function verschluesseln(obj){
   const all=new Uint8Array(iv.length+ct.length);all.set(iv);all.set(ct,12);return b64(all);
 }
 function status(t,c=''){$('status').textContent=t;$('status').className=c}
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+const BROKER='wss://broker.hivemq.com:8884/mqtt';   // kostenloser öffentlicher Weiterleitungsdienst
+let client=null;const warten={};
+function verbinden(){
+  if(client)return client;
+  client=mqtt.connect(BROKER,{clientId:'app-'+crypto.getRandomValues(new Uint32Array(1))[0].toString(36),clean:true,reconnectPeriod:3000,connectTimeout:10000});
+  client.on('connect',()=>client.subscribe(cfg.t+'/ok',{qos:1}));
+  client.on('message',(thema,nachricht)=>{
+    const [id,erg,...rest]=nachricht.toString().split(':');
+    if(warten[id]){warten[id](erg==='ok'?null:rest.join(':'));delete warten[id]}
+  });
+  return client;
+}
+if(bereit&&window.mqtt)verbinden();
 
 async function senden(modus){
   const text=$('text').value.trim();
   if(!text){status('Erst etwas schreiben 🙂','fehler');return}
+  if(!window.mqtt){status('Die App konnte nicht vollständig laden. Bitte neu öffnen.','fehler');return}
   $('jetzt').disabled=$('morgen').disabled=true;status('Wird gesendet …');
   const id=crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
-  const seit=Math.floor(Date.now()/1000)-5;
   try{
+    const c=verbinden();
+    if(!c.connected)await new Promise((ok,nein)=>{c.once('connect',ok);setTimeout(()=>nein(new Error('Keine Verbindung zum Internet-Dienst')),12000)});
     const body=await verschluesseln({id,modus,text,zeit:Date.now()});
-    const r=await fetch('https://ntfy.sh/'+cfg.t,{method:'POST',body});
-    if(!r.ok)throw new Error('Server antwortet '+r.status);
+    const antwort=new Promise(ok=>{warten[id]=ok;setTimeout(()=>{if(warten[id]){delete warten[id];ok(undefined)}},20000)});
+    await new Promise((ok,nein)=>c.publish(cfg.t,body,{qos:1},e=>e?nein(e):ok()));
     status('Gesendet. Warte auf den Drucker …');
-    // Der Pi meldet sich auf "<thema>-ok" zurück.
-    for(let i=0;i<10;i++){
-      await sleep(2000);
-      const a=await fetch(`https://ntfy.sh/${cfg.t}-ok/json?poll=1&since=${seit}`);
-      const zeilen=(await a.text()).trim().split('\n').filter(Boolean).map(z=>JSON.parse(z));
-      const m=zeilen.find(z=>z.event==='message'&&(z.message||'').startsWith(id+':'));
-      if(m){const [,erg,...rest]=m.message.split(':');
-        if(erg==='ok'){status(modus==='jetzt'?'Gedruckt ✓':'Für morgen früh vorgemerkt ✓','ok');$('text').value='';zaehlen()}
-        else status('Drucker meldet: '+rest.join(':'),'fehler');
-        return}
-    }
-    status('Gesendet, aber der Drucker hat sich nicht gemeldet. Ist der Pi an?','fehler');
+    const fehler=await antwort;
+    if(fehler===null){status(modus==='jetzt'?'Gedruckt ✓':'Für morgen früh vorgemerkt ✓','ok');$('text').value='';zaehlen()}
+    else if(fehler===undefined)status('Gesendet, aber der Drucker hat sich nicht gemeldet. Ist der Pi an?','fehler');
+    else status('Drucker meldet: '+fehler,'fehler');
   }catch(e){status('Hat nicht geklappt: '+e.message,'fehler')}
   finally{$('jetzt').disabled=$('morgen').disabled=!bereit}
 }
